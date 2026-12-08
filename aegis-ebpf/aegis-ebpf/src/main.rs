@@ -1,50 +1,44 @@
-use std::fs;
-use std::time::Duration;
-
-use aegis_ebpf_common::ExecEvent;
+use aegis_ebpf_common::{AegisEvent, EVENT_NET_CONNECT, EVENT_PROCESS_EXEC};
 use aya::{maps::RingBuf, programs::TracePoint};
+use chrono::Utc;
+use log::{info, warn};
 use reqwest::Client;
 use serde_json::json;
+use std::{fs, net::Ipv4Addr, time::Duration};
 use tokio::io::unix::AsyncFd;
-use tokio::signal;
 
-fn enrich_process(pid: u32, comm: &str) -> (Option<u32>, String, String) {
-    let raw_cmdline = fs::read(format!("/proc/{pid}/cmdline"))
+fn read_proc_metadata(pid: u32) -> (u32, String, String) {
+    let status_path = format!("/proc/{}/status", pid);
+    let ppid = fs::read_to_string(status_path)
+        .ok()
+        .and_then(|content| {
+            content
+                .lines()
+                .find(|line| line.starts_with("PPid:"))
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|val| val.parse::<u32>().ok())
+        })
+        .unwrap_or(0);
+
+    let exe_path = fs::read_link(format!("/proc/{}/exe", pid))
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let raw_cmdline = fs::read(format!("/proc/{}/cmdline", pid))
         .map(|bytes| {
             bytes
                 .split(|&b| b == 0)
-                .filter(|part| !part.is_empty())
-                .map(|part| String::from_utf8_lossy(part).into_owned())
+                .filter(|s| !s.is_empty())
+                .map(|s| String::from_utf8_lossy(s).into_owned())
                 .collect::<Vec<_>>()
                 .join(" ")
         })
         .unwrap_or_default();
 
-    let exe_path = fs::read_link(format!("/proc/{pid}/exe"))
-        .map(|p| {
-            p.to_string_lossy()
-                .trim_end_matches(" (deleted)")
-                .to_string()
-        })
-        .unwrap_or_default();
-
-    let ppid = fs::read_to_string(format!("/proc/{pid}/status"))
-        .ok()
-        .and_then(|status| {
-            status.lines().find_map(|line| {
-                line.strip_prefix("PPid:")
-                    .and_then(|val| val.trim().parse::<u32>().ok())
-            })
-        });
-
-    let cmdline = if raw_cmdline.is_empty() {
-        if !exe_path.is_empty() {
-            exe_path.clone()
-        } else {
-            comm.to_string()
-        }
-    } else if !exe_path.is_empty() && !raw_cmdline.contains(&exe_path) {
-        format!("{raw_cmdline} ({exe_path})")
+    let cmdline = if !exe_path.is_empty() && !raw_cmdline.is_empty() {
+        format!("{} ({})", raw_cmdline, exe_path)
+    } else if !exe_path.is_empty() {
+        exe_path.clone()
     } else {
         raw_cmdline
     };
@@ -58,6 +52,8 @@ async fn main() -> anyhow::Result<()> {
 
     let ingest_url = std::env::var("AEGIS_BACKEND_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:3001/api/ingest".to_string());
+    let self_pid = std::process::id();
+
     let client = Client::builder()
         .timeout(Duration::from_secs(2))
         .build()?;
@@ -67,68 +63,87 @@ async fn main() -> anyhow::Result<()> {
         "/aegis-ebpf"
     )))?;
 
-    let program: &mut TracePoint = ebpf.program_mut("aegis_ebpf").unwrap().try_into()?;
-    program.load()?;
-    program.attach("sched", "sched_process_exec")?;
+    let exec_prog: &mut TracePoint = ebpf.program_mut("aegis_ebpf").unwrap().try_into()?;
+    exec_prog.load()?;
+    exec_prog.attach("sched", "sched_process_exec")?;
+
+    let sock_prog: &mut TracePoint = ebpf.program_mut("aegis_sock_state").unwrap().try_into()?;
+    sock_prog.load()?;
+    sock_prog.attach("sock", "inet_sock_set_state")?;
+
+    info!(
+        "Attached eBPF tracepoints (sched:sched_process_exec, sock:inet_sock_set_state) -> {}",
+        ingest_url
+    );
 
     let ring_buf = RingBuf::try_from(ebpf.take_map("EVENTS").unwrap())?;
     let mut async_fd = AsyncFd::new(ring_buf)?;
 
-    println!("=== AEGIS eBPF Kernel Collector Active ===");
-    println!("Forwarding sched_process_exec -> {ingest_url} (Ctrl+C to stop)...\n");
-
     loop {
-        tokio::select! {
-            _ = signal::ctrl_c() => {
-                println!("\nShutting down AEGIS eBPF collector...");
-                break;
+        let mut guard = async_fd.readable_mut().await?;
+        let ring = guard.get_inner_mut();
+
+        while let Some(item) = ring.next() {
+            if item.len() < std::mem::size_of::<AegisEvent>() {
+                continue;
             }
-            Ok(mut guard) = async_fd.readable_mut() => {
-                let ring_buf = guard.get_inner_mut();
-                while let Some(item) = ring_buf.next() {
-                    if item.len() == std::mem::size_of::<ExecEvent>() {
-                        let event = unsafe {
-                            std::ptr::read_unaligned(item.as_ptr() as *const ExecEvent)
-                        };
-                        let comm = String::from_utf8_lossy(&event.comm)
-                            .trim_end_matches('\0')
-                            .to_string();
+            let event: AegisEvent =
+                unsafe { std::ptr::read_unaligned(item.as_ptr() as *const AegisEvent) };
 
-                        let (ppid, exe, cmdline) = enrich_process(event.pid, &comm);
+            if event.pid == self_pid {
+                continue;
+            }
 
-                        println!(
-                            "[KERNEL EXEC] pid={:<7} ppid={:<7} uid={:<5} comm={:<16} cmd={}",
-                            event.pid,
-                            ppid.map(|p| p.to_string()).unwrap_or_else(|| "-".into()),
-                            event.uid,
-                            comm,
-                            cmdline
-                        );
+            let comm_len = event
+                .comm
+                .iter()
+                .position(|&b| b == 0)
+                .unwrap_or(event.comm.len());
+            let comm = String::from_utf8_lossy(&event.comm[..comm_len]).into_owned();
+            let timestamp = Utc::now().to_rfc3339();
 
-                        let payload = json!({
-                            "event_type": "process_started",
-                            "source": "ebpf_kernel",
-                            "pid": event.pid,
-                            "ppid": ppid,
-                            "uid": event.uid,
-                            "name": comm,
-                            "exe": exe,
-                            "cmdline": cmdline,
-                        });
-
-                        let http = client.clone();
-                        let url = ingest_url.clone();
-                        tokio::spawn(async move {
-                            if let Err(err) = http.post(&url).json(&payload).send().await {
-                                log::debug!("Failed to forward kernel event to {url}: {err}");
-                            }
-                        });
-                    }
+            let payload = match event.kind {
+                EVENT_PROCESS_EXEC => {
+                    let (ppid, exe, cmdline) = read_proc_metadata(event.pid);
+                    json!({
+                        "event_type": "process_started",
+                        "source": "ebpf_kernel",
+                        "timestamp": timestamp,
+                        "pid": event.pid,
+                        "ppid": ppid,
+                        "uid": event.uid,
+                        "name": comm,
+                        "exe": if exe.is_empty() { serde_json::Value::Null } else { json!(exe) },
+                        "cmdline": cmdline
+                    })
                 }
-                guard.clear_ready();
-            }
-        }
-    }
+                EVENT_NET_CONNECT => {
+                    let local_addr = format!("{}:{}", Ipv4Addr::from(event.saddr), event.sport);
+                    let remote_addr = format!("{}:{}", Ipv4Addr::from(event.daddr), event.dport);
+                    json!({
+                        "event_type": "network_connection_opened",
+                        "source": "ebpf_kernel",
+                        "timestamp": timestamp,
+                        "pid": event.pid,
+                        "name": comm,
+                        "local_addr": local_addr,
+                        "remote_addr": remote_addr,
+                        "state": "SYN_SENT",
+                        "uid": event.uid
+                    })
+                }
+                _ => continue,
+            };
 
-    Ok(())
+            let tx_client = client.clone();
+            let tx_url = ingest_url.clone();
+            tokio::spawn(async move {
+                if let Err(err) = tx_client.post(&tx_url).json(&payload).send().await {
+                    warn!("Failed to post eBPF event to {}: {}", tx_url, err);
+                }
+            });
+        }
+
+        guard.clear_ready();
+    }
 }
