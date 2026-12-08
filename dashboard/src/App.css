@@ -15,8 +15,10 @@
 
 .topbar {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
   margin-bottom: 24px;
   padding-bottom: 16px;
   border-bottom: 1px solid #1f2937;
@@ -24,6 +26,38 @@
 
 .brand h1 { font-size: 1.35rem; letter-spacing: 0.04em; color: #f9fafb; }
 .brand p { font-size: 0.85rem; color: #9ca3af; margin-top: 4px; }
+
+.topbar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.api-key-input {
+  background: #111827;
+  border: 1px solid #1f2937;
+  border-radius: 999px;
+  padding: 6px 12px;
+  color: #e5e7eb;
+  font-size: 0.78rem;
+  width: 210px;
+}
+
+.api-key-input:focus {
+  outline: none;
+  border-color: #38bdf8;
+}
+
+.auth-banner {
+  background: #450a0a;
+  border: 1px solid #991b1b;
+  color: #fecaca;
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 0.82rem;
+  margin-bottom: 18px;
+}
 
 .status-pill {
   display: inline-flex;

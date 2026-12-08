@@ -1,8 +1,10 @@
-BACKEND_URL ?= http://127.0.0.1:3001/api/ingest
-HEALTH_URL  ?= http://127.0.0.1:3001/api/health
+BACKEND_URL                ?= http://127.0.0.1:3001/api/ingest
+HEALTH_URL                 ?= http://127.0.0.1:3001/api/health
+AEGIS_API_KEY              ?=
+AEGIS_EVENT_RETENTION_DAYS ?= 7
 
 .PHONY: help build build-backend build-ebpf build-agent build-sysinfo build-dashboard \
-	test check run-backend run-ebpf run-agent run-dashboard up down status logs clean
+        test check run-backend run-ebpf run-agent run-dashboard up down status logs clean
 
 help:
 	@echo "PROJECT AEGIS — Available Make Targets"
@@ -50,24 +52,24 @@ check:
 	cd aegis-ebpf && cargo check
 
 run-backend:
-	cd backend && cargo run --release
+	cd backend && AEGIS_API_KEY="$(AEGIS_API_KEY)" AEGIS_EVENT_RETENTION_DAYS="$(AEGIS_EVENT_RETENTION_DAYS)" cargo run --release
 
 run-ebpf: build-ebpf
-	cd aegis-ebpf && sudo RUST_LOG=info AEGIS_BACKEND_URL=$(BACKEND_URL) ./target/release/aegis-ebpf
+	cd aegis-ebpf && sudo RUST_LOG=info AEGIS_BACKEND_URL="$(BACKEND_URL)" AEGIS_API_KEY="$(AEGIS_API_KEY)" ./target/release/aegis-ebpf
 
 run-agent:
-	cd agent && AEGIS_API_URL=$(BACKEND_URL) cargo run --release
+	cd agent && AEGIS_API_URL="$(BACKEND_URL)" AEGIS_API_KEY="$(AEGIS_API_KEY)" cargo run --release
 
 run-dashboard:
-	cd dashboard && npm run dev -- --host
+	cd dashboard && VITE_AEGIS_API_KEY="$(AEGIS_API_KEY)" npm run dev -- --host
 
 up: build-backend build-ebpf build-agent
 	@sudo -v
-	@curl -sf $(HEALTH_URL) > /dev/null || (cd backend && nohup ./target/release/backend > /tmp/aegis-backend.log 2>&1 < /dev/null &)
+	@curl -sf $(HEALTH_URL) > /dev/null || (cd backend && nohup env AEGIS_API_KEY="$(AEGIS_API_KEY)" AEGIS_EVENT_RETENTION_DAYS="$(AEGIS_EVENT_RETENTION_DAYS)" ./target/release/backend > /tmp/aegis-backend.log 2>&1 < /dev/null &)
 	@until curl -sf $(HEALTH_URL) > /dev/null; do sleep 1; done
-	@pgrep -x agent > /dev/null || (cd agent && nohup env AEGIS_API_URL=$(BACKEND_URL) ./target/release/agent > /tmp/aegis-agent.log 2>&1 < /dev/null &)
-	@pgrep -x aegis-ebpf > /dev/null || (cd aegis-ebpf && sudo -b env RUST_LOG=info AEGIS_BACKEND_URL=$(BACKEND_URL) ./target/release/aegis-ebpf > /tmp/aegis-ebpf.log 2>&1)
-	@pgrep -f "[v]ite" > /dev/null || (cd dashboard && nohup npm run dev -- --host > /tmp/aegis-dashboard.log 2>&1 < /dev/null &)
+	@pgrep -x agent > /dev/null || (cd agent && nohup env AEGIS_API_URL="$(BACKEND_URL)" AEGIS_API_KEY="$(AEGIS_API_KEY)" ./target/release/agent > /tmp/aegis-agent.log 2>&1 < /dev/null &)
+	@pgrep -x aegis-ebpf > /dev/null || (cd aegis-ebpf && sudo -b env RUST_LOG=info AEGIS_BACKEND_URL="$(BACKEND_URL)" AEGIS_API_KEY="$(AEGIS_API_KEY)" ./target/release/aegis-ebpf > /tmp/aegis-ebpf.log 2>&1)
+	@pgrep -f "[v]ite" > /dev/null || (cd dashboard && nohup env VITE_AEGIS_API_KEY="$(AEGIS_API_KEY)" npm run dev -- --host > /tmp/aegis-dashboard.log 2>&1 < /dev/null &)
 	@echo "All PROJECT AEGIS services started. Run 'make status' or 'make logs' to inspect."
 
 down:

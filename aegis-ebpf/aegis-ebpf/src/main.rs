@@ -1,7 +1,7 @@
 use aegis_ebpf_common::{AegisEvent, EVENT_NET_CONNECT, EVENT_PROCESS_EXEC};
 use aya::{maps::RingBuf, programs::TracePoint};
 use log::{info, warn};
-use reqwest::Client;
+use reqwest::{Client, header};
 use serde_json::json;
 use std::{fs, net::Ipv4Addr, time::Duration};
 use tokio::io::unix::AsyncFd;
@@ -51,9 +51,21 @@ async fn main() -> anyhow::Result<()> {
 
     let ingest_url = std::env::var("AEGIS_BACKEND_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:3001/api/ingest".to_string());
+    let api_key = std::env::var("AEGIS_API_KEY")
+        .ok()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty());
     let self_pid = std::process::id();
 
+    let mut default_headers = header::HeaderMap::new();
+    if let Some(ref key) = api_key {
+        let mut auth_val = header::HeaderValue::from_str(&format!("Bearer {}", key))?;
+        auth_val.set_sensitive(true);
+        default_headers.insert(header::AUTHORIZATION, auth_val);
+    }
+
     let client = Client::builder()
+        .default_headers(default_headers)
         .timeout(Duration::from_secs(2))
         .build()?;
 
@@ -71,8 +83,9 @@ async fn main() -> anyhow::Result<()> {
     sock_prog.attach("sock", "inet_sock_set_state")?;
 
     info!(
-        "Attached eBPF tracepoints (sched:sched_process_exec, sock:inet_sock_set_state) -> {}",
-        ingest_url
+        "Attached eBPF tracepoints (sched:sched_process_exec, sock:inet_sock_set_state) -> {} (auth={})",
+        ingest_url,
+        if api_key.is_some() { "enabled" } else { "disabled" }
     );
 
     let ring_buf = RingBuf::try_from(ebpf.take_map("EVENTS").unwrap())?;

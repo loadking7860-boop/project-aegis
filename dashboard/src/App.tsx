@@ -25,6 +25,9 @@ interface StoredAlert {
 }
 
 const API_BASE = `http://${window.location.hostname}:3001`;
+const ENV_API_KEY = String(import.meta.env.VITE_AEGIS_API_KEY ?? "").trim();
+const STORAGE_KEY = "aegis_api_key";
+
 const FILTER_TABS: FilterStatus[] = [
   "ALL",
   "OPEN",
@@ -32,6 +35,14 @@ const FILTER_TABS: FilterStatus[] = [
   "RESOLVED",
   "FALSE_POSITIVE",
 ];
+
+function loadInitialApiKey(): string {
+  try {
+    return window.localStorage.getItem(STORAGE_KEY) ?? ENV_API_KEY;
+  } catch {
+    return ENV_API_KEY;
+  }
+}
 
 function formatStatusLabel(status: string): string {
   return status.replace("_", " ");
@@ -65,6 +76,8 @@ export default function App() {
   const [selectedAlert, setSelectedAlert] = useState<StoredAlert | null>(null);
   const [statusFilter, setStatusFilter] = useState<FilterStatus>("ALL");
   const [noteDraft, setNoteDraft] = useState("");
+  const [apiKey, setApiKey] = useState<string>(loadInitialApiKey);
+  const [triageError, setTriageError] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<number | null>(null);
   const [connected, setConnected] = useState(false);
 
@@ -126,6 +139,20 @@ export default function App() {
     return () => stream.close();
   }, []);
 
+  function handleApiKeyChange(nextKey: string) {
+    setApiKey(nextKey);
+    setTriageError(null);
+    try {
+      if (nextKey.trim()) {
+        window.localStorage.setItem(STORAGE_KEY, nextKey.trim());
+      } else {
+        window.localStorage.removeItem(STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage quota/privacy mode errors
+    }
+  }
+
   function selectAlert(alert: StoredAlert) {
     setSelectedAlert(alert);
     setNoteDraft(alert.analyst_note ?? "");
@@ -137,15 +164,29 @@ export default function App() {
     analystNote?: string
   ) {
     setSavingId(alertId);
+    setTriageError(null);
     try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (apiKey.trim()) {
+        headers.Authorization = `Bearer ${apiKey.trim()}`;
+      }
+
       const res = await fetch(`${API_BASE}/api/alerts/${alertId}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           status: nextStatus,
           ...(analystNote !== undefined ? { analyst_note: analystNote } : {}),
         }),
       });
+      if (res.status === 401) {
+        setTriageError(
+          "Unauthorized (401): enter a valid AEGIS_API_KEY in the top bar to triage alerts."
+        );
+        return;
+      }
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
@@ -159,6 +200,7 @@ export default function App() {
       }
     } catch (err) {
       console.error("Failed to update alert status:", err);
+      setTriageError("Failed to update alert status. Check backend connectivity.");
     } finally {
       setSavingId(null);
     }
@@ -186,11 +228,23 @@ export default function App() {
           <h1>PROJECT AEGIS</h1>
           <p>Linux Endpoint Security &amp; Runtime Observability</p>
         </div>
-        <div className="status-pill">
-          <span className={`dot ${connected ? "live" : ""}`} />
-          {connected ? "LIVE STREAM" : "RECONNECTING"}
+        <div className="topbar-controls">
+          <input
+            type="password"
+            className="api-key-input"
+            aria-label="AEGIS API Key"
+            placeholder="Bearer API key (optional)"
+            value={apiKey}
+            onChange={(e) => handleApiKeyChange(e.target.value)}
+          />
+          <div className="status-pill">
+            <span className={`dot ${connected ? "live" : ""}`} />
+            {connected ? "LIVE STREAM" : "RECONNECTING"}
+          </div>
         </div>
       </header>
+
+      {triageError && <div className="auth-banner">{triageError}</div>}
 
       <section className="stats">
         <div className="card">
