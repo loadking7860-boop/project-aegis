@@ -24,7 +24,12 @@ interface StoredAlert {
   analyst_note?: string | null;
 }
 
-const API_BASE = `http://${window.location.hostname}:3001`;
+const API_BASE =
+  import.meta.env.VITE_API_BASE !== undefined
+    ? String(import.meta.env.VITE_API_BASE)
+    : import.meta.env.DEV
+      ? `http://${window.location.hostname}:3001`
+      : "";
 const ENV_API_KEY = String(import.meta.env.VITE_AEGIS_API_KEY ?? "").trim();
 const STORAGE_KEY = "aegis_api_key";
 
