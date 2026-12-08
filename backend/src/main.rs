@@ -8,6 +8,7 @@ use axum::{
     routing::{get, post},
 };
 use chrono::Utc;
+use detection_engine::{DetectionEngine, SecurityEvent};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{
@@ -21,6 +22,7 @@ use tower_http::cors::CorsLayer;
 #[derive(Clone)]
 struct AppState {
     db: Arc<Mutex<Connection>>,
+    engine: Arc<Mutex<DetectionEngine>>,
     tx: broadcast::Sender<String>,
 }
 
@@ -65,81 +67,37 @@ async fn ingest_event(
         .unwrap_or_else(|| Utc::now().to_rfc3339());
     let payload_str = payload.to_string();
 
-    let mut triggered_alerts = Vec::new();
-    if event_type == "process_started" {
-        let cmdline = payload.get("cmdline").and_then(|v| v.as_str()).unwrap_or("");
-        let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("unknown");
-        let pid = payload.get("pid").and_then(|v| v.as_u64()).unwrap_or(0);
-
-        let exe = payload.get("exe").and_then(|v| v.as_str()).unwrap_or("");
-        let temp_dirs = ["/tmp/", "/dev/shm/", "/var/tmp/"];
-
-        // Strip trailing " (/path/to/exe)" annotation added by aegis-ebpf before tokenizing argv
-        let raw_args = if !exe.is_empty() {
-            cmdline
-                .strip_suffix(&format!(" ({})", exe))
-                .unwrap_or(cmdline)
-        } else {
-            cmdline
-        };
-        let mut tokens = raw_args.split_whitespace();
-        let argv0 = tokens.next().unwrap_or("");
-        let bin_name = std::path::Path::new(if !exe.is_empty() { exe } else { argv0 })
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-
-        let is_interpreter = matches!(
-            bin_name,
-            "sh" | "bash" | "dash" | "zsh" | "python" | "python3" | "perl" | "ruby" | "php" | "node"
-        );
-
-        let mut script_in_temp = false;
-        if is_interpreter {
-            for arg in tokens {
-                if arg == "-c" || arg == "-e" {
-                    break;
-                }
-                if !arg.starts_with('-') && temp_dirs.iter().any(|p| arg.starts_with(p)) {
-                    script_in_temp = true;
-                    break;
-                }
-            }
+    let triggered_alerts = match serde_json::from_value::<SecurityEvent>(payload.clone()) {
+        Ok(sec_event) => {
+            let mut engine = state
+                .engine
+                .lock()
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            engine.process_event(sec_event)
         }
-
-        let ran_from_temp =
-            temp_dirs.iter().any(|p| exe.starts_with(p) || argv0.starts_with(p)) || script_in_temp;
-
-        if ran_from_temp {
-            triggered_alerts.push((
-                "AEGIS-001",
-                "Execution from Temporary Directory",
-                "HIGH",
-                format!("Process '{}' (PID {}) ran from temp storage: {}", name, pid, cmdline),
-            ));
-        }
-        if ["/dev/tcp/", "bash -i", "nc -e", "| bash", "| sh"]
-            .iter()
-            .any(|s| cmdline.contains(s))
-        {
-            triggered_alerts.push((
-                "AEGIS-002",
-                "Suspicious Shell / Reverse-Shell Pattern",
-                "CRITICAL",
-                format!("Process '{}' (PID {}) matched reverse-shell signature: {}", name, pid, cmdline),
-            ));
-        }
-    }
+        Err(_) => Vec::new(),
+    };
 
     let event_id = {
         let conn = state.db.lock().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         let id = db::insert_event(&conn, &event_type, &timestamp, &payload_str)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-        for (rule_id, title, severity, desc) in &triggered_alerts {
-            let evidence = json!([payload]).to_string();
+        for alert in &triggered_alerts {
+            let alert_ts = alert.timestamp.to_rfc3339();
+            let severity_str = alert.severity.as_str();
+            let evidence_val =
+                serde_json::to_value(&alert.evidence).unwrap_or_else(|_| json!([payload]));
+            let evidence_str = evidence_val.to_string();
+
             let alert_id = db::insert_alert(
-                &conn, rule_id, title, severity, &timestamp, desc, &evidence,
+                &conn,
+                alert.rule_id,
+                alert.title,
+                severity_str,
+                &alert_ts,
+                &alert.description,
+                &evidence_str,
             )
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
@@ -148,12 +106,12 @@ async fn ingest_event(
                     "kind": "alert",
                     "data": {
                         "id": alert_id,
-                        "rule_id": rule_id,
-                        "title": title,
-                        "severity": severity,
-                        "timestamp": timestamp,
-                        "description": desc,
-                        "evidence": [payload]
+                        "rule_id": alert.rule_id,
+                        "title": alert.title,
+                        "severity": severity_str,
+                        "timestamp": alert_ts,
+                        "description": alert.description,
+                        "evidence": evidence_val
                     }
                 })
                 .to_string(),
@@ -201,6 +159,7 @@ async fn main() {
 
     let state = AppState {
         db: Arc::new(Mutex::new(conn)),
+        engine: Arc::new(Mutex::new(DetectionEngine::new(5, 10))),
         tx,
     };
 
