@@ -37,6 +37,8 @@ pub fn init_db(path: &str) -> Result<Connection> {
              payload TEXT NOT NULL
          );
 
+         CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp);
+
          CREATE TABLE IF NOT EXISTS alerts (
              id INTEGER PRIMARY KEY AUTOINCREMENT,
              rule_id TEXT NOT NULL,
@@ -88,6 +90,14 @@ pub fn insert_event(
         params![event_type, timestamp, payload],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+pub fn prune_old_events(conn: &Connection, cutoff_iso: &str) -> Result<usize> {
+    let deleted = conn.execute(
+        "DELETE FROM events WHERE timestamp < ?1",
+        params![cutoff_iso],
+    )?;
+    Ok(deleted)
 }
 
 pub fn insert_alert(
@@ -212,4 +222,49 @@ pub fn get_counts(conn: &Connection) -> Result<(i64, i64, i64)> {
         |r| r.get(0),
     )?;
     Ok((events, alerts, open_alerts))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prunes_expired_events_while_preserving_alerts() {
+        let conn = init_db(":memory:").unwrap();
+
+        insert_event(
+            &conn,
+            "process_started",
+            "2026-11-01T00:00:00+00:00",
+            r#"{"pid":100}"#,
+        )
+        .unwrap();
+        insert_event(
+            &conn,
+            "process_started",
+            "2026-12-09T00:00:00+00:00",
+            r#"{"pid":200}"#,
+        )
+        .unwrap();
+        insert_alert(
+            &conn,
+            "AEGIS-001",
+            "Execution from Temporary Directory",
+            "HIGH",
+            "2026-11-01T00:00:00+00:00",
+            "Old alert should remain",
+            r#"[{"pid":100}]"#,
+        )
+        .unwrap();
+
+        let deleted = prune_old_events(&conn, "2026-12-02T00:00:00+00:00").unwrap();
+        assert_eq!(deleted, 1);
+
+        let remaining_events = list_events(&conn, 10).unwrap();
+        assert_eq!(remaining_events.len(), 1);
+        assert_eq!(remaining_events[0].payload["pid"], 200);
+
+        let remaining_alerts = list_alerts(&conn, None, 10).unwrap();
+        assert_eq!(remaining_alerts.len(), 1);
+    }
 }
