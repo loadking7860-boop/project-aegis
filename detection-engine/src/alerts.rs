@@ -19,6 +19,8 @@ pub enum SecurityEvent {
         ppid: u32,
         uid: u32,
         name: String,
+        #[serde(default)]
+        exe: Option<String>,
         cmdline: String,
     },
     NetworkConnectionOpened {
