@@ -65,17 +65,17 @@ up: build-backend build-ebpf build-agent
 	@sudo -v
 	@curl -sf $(HEALTH_URL) > /dev/null || (cd backend && ./target/release/backend > /tmp/aegis-backend.log 2>&1 &)
 	@until curl -sf $(HEALTH_URL) > /dev/null; do sleep 1; done
-	@pgrep -f "target/release/agent" > /dev/null || (cd agent && AEGIS_API_URL=$(BACKEND_URL) ./target/release/agent > /tmp/aegis-agent.log 2>&1 &)
-	@pgrep -f "target/release/aegis-ebpf" > /dev/null || (cd aegis-ebpf && sudo RUST_LOG=info AEGIS_BACKEND_URL=$(BACKEND_URL) ./target/release/aegis-ebpf > /tmp/aegis-ebpf.log 2>&1 &)
-	@pgrep -f "vite" > /dev/null || (cd dashboard && npm run dev -- --host > /tmp/aegis-dashboard.log 2>&1 &)
+	@pgrep -f "[t]arget/release/agent" > /dev/null || (cd agent && AEGIS_API_URL=$(BACKEND_URL) ./target/release/agent > /tmp/aegis-agent.log 2>&1 &)
+	@pgrep -f "[t]arget/release/aegis-ebpf" > /dev/null || (cd aegis-ebpf && sudo RUST_LOG=info AEGIS_BACKEND_URL=$(BACKEND_URL) ./target/release/aegis-ebpf > /tmp/aegis-ebpf.log 2>&1 &)
+	@pgrep -f "[v]ite" > /dev/null || (cd dashboard && npm run dev -- --host > /tmp/aegis-dashboard.log 2>&1 &)
 	@echo "All PROJECT AEGIS services started. Run 'make status' or 'make logs' to inspect."
 
 down:
-	@sudo pkill -f "target/release/aegis-ebpf" 2>/dev/null || true
-	@pkill -f "target/release/agent" 2>/dev/null || true
-	@pkill -f "target/release/backend" 2>/dev/null || true
-	@pkill -f "target/debug/backend" 2>/dev/null || true
-	@pkill -f "vite" 2>/dev/null || true
+	@sudo pkill -f "[t]arget/release/aegis-ebpf" 2>/dev/null || true
+	@pkill -f "[t]arget/release/agent" 2>/dev/null || true
+	@pkill -f "[t]arget/release/backend" 2>/dev/null || true
+	@pkill -f "[t]arget/debug/backend" 2>/dev/null || true
+	@pkill -f "[v]ite" 2>/dev/null || true
 	@echo "All PROJECT AEGIS background processes stopped."
 
 status:
