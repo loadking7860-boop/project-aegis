@@ -1,6 +1,5 @@
 use aegis_ebpf_common::{AegisEvent, EVENT_NET_CONNECT, EVENT_PROCESS_EXEC};
 use aya::{maps::RingBuf, programs::TracePoint};
-use chrono::Utc;
 use log::{info, warn};
 use reqwest::Client;
 use serde_json::json;
@@ -100,7 +99,6 @@ async fn main() -> anyhow::Result<()> {
                 .position(|&b| b == 0)
                 .unwrap_or(event.comm.len());
             let comm = String::from_utf8_lossy(&event.comm[..comm_len]).into_owned();
-            let timestamp = Utc::now().to_rfc3339();
 
             let payload = match event.kind {
                 EVENT_PROCESS_EXEC => {
@@ -108,7 +106,6 @@ async fn main() -> anyhow::Result<()> {
                     json!({
                         "event_type": "process_started",
                         "source": "ebpf_kernel",
-                        "timestamp": timestamp,
                         "pid": event.pid,
                         "ppid": ppid,
                         "uid": event.uid,
@@ -123,7 +120,6 @@ async fn main() -> anyhow::Result<()> {
                     json!({
                         "event_type": "network_connection_opened",
                         "source": "ebpf_kernel",
-                        "timestamp": timestamp,
                         "pid": event.pid,
                         "name": comm,
                         "local_addr": local_addr,
