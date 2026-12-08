@@ -1,0 +1,19 @@
+[Unit]
+Description=PROJECT AEGIS Kernel eBPF Tracepoint Collector
+Documentation=https://github.com/loadking7860-boop/project-aegis
+After=network-online.target aegis-backend.service
+Wants=network-online.target
+Requires=aegis-backend.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+EnvironmentFile=/etc/aegis/aegis.env
+ExecStart=/opt/aegis/bin/aegis-ebpf
+LimitMEMLOCK=infinity
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

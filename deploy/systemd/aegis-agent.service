@@ -1,0 +1,26 @@
+[Unit]
+Description=PROJECT AEGIS User-Space /proc & TCPv4 Telemetry Agent
+Documentation=https://github.com/loadking7860-boop/project-aegis
+After=network-online.target aegis-backend.service
+Wants=network-online.target
+Requires=aegis-backend.service
+
+[Service]
+Type=simple
+User=aegis
+Group=aegis
+EnvironmentFile=/etc/aegis/aegis.env
+ExecStart=/opt/aegis/bin/agent
+Restart=on-failure
+RestartSec=3
+
+# Grant CAP_SYS_PTRACE so /proc/<pid>/exe symlinks resolve across all UIDs without root
+AmbientCapabilities=CAP_SYS_PTRACE
+CapabilityBoundingSet=CAP_SYS_PTRACE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

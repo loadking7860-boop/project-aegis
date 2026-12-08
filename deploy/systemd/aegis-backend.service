@@ -1,0 +1,27 @@
+[Unit]
+Description=PROJECT AEGIS Backend API & Threat Correlation Engine
+Documentation=https://github.com/loadking7860-boop/project-aegis
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aegis
+Group=aegis
+StateDirectory=aegis
+WorkingDirectory=/var/lib/aegis
+EnvironmentFile=/etc/aegis/aegis.env
+ExecStart=/opt/aegis/bin/backend
+ExecStartPost=/bin/sh -c 'for i in $(seq 1 30); do curl -sf http://127.0.0.1:3001/api/health >/dev/null && exit 0; sleep 0.5; done; exit 1'
+Restart=on-failure
+RestartSec=3
+
+# Process & filesystem hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/aegis
+
+[Install]
+WantedBy=multi-user.target

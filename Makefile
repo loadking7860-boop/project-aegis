@@ -4,7 +4,7 @@ AEGIS_API_KEY              ?=
 AEGIS_EVENT_RETENTION_DAYS ?= 7
 
 .PHONY: help build build-backend build-ebpf build-agent build-sysinfo build-dashboard \
-        test check run-backend run-ebpf run-agent run-dashboard up down status logs clean
+        test check run-backend run-ebpf run-agent run-dashboard up down status logs install uninstall clean
 
 help:
 	@echo "PROJECT AEGIS — Available Make Targets"
@@ -19,6 +19,8 @@ help:
 	@echo "  make down           Stop all background AEGIS processes"
 	@echo "  make status         Check running processes and /api/health"
 	@echo "  make logs           Tail background service logs in /tmp/aegis-*.log"
+	@echo "  make install        Install binaries and enable systemd daemons"
+	@echo "  make uninstall      Disable and remove systemd daemons"
 	@echo "  make clean          Remove build artifacts and temporary logs"
 
 build: build-backend build-ebpf build-agent build-sysinfo build-dashboard
@@ -94,3 +96,9 @@ clean:
 	cd aegis-sysinfo && cargo clean
 	cd aegis-ebpf && cargo clean
 	rm -f /tmp/aegis-*.log
+
+install:
+	./scripts/install.sh
+
+uninstall:
+	./scripts/uninstall.sh
