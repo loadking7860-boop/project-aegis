@@ -1,1 +1,0 @@
-/home/ubuntu/project-aegis/aegis-sysinfo/target/debug/aegis-sysinfo: /home/ubuntu/project-aegis/aegis-sysinfo/src/main.rs /home/ubuntu/project-aegis/aegis-sysinfo/src/network.rs /home/ubuntu/project-aegis/aegis-sysinfo/src/process.rs /home/ubuntu/project-aegis/aegis-sysinfo/src/sysinfo.rs
