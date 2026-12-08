@@ -13,7 +13,7 @@ use axum::{
     routing::{get, patch, post},
 };
 use chrono::{Duration as ChronoDuration, Utc};
-use detection_engine::{DetectionEngine, SecurityEvent};
+use detection_engine::{DetectionEngine, SecurityEvent, Severity};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -28,6 +28,7 @@ use tower_http::cors::CorsLayer;
 
 const DEFAULT_RETENTION_DAYS: i64 = 7;
 const PRUNE_INTERVAL_SECS: u64 = 3600;
+const WEBHOOK_TIMEOUT_SECS: u64 = 5;
 
 #[derive(Clone)]
 struct AppState {
@@ -36,6 +37,8 @@ struct AppState {
     tx: broadcast::Sender<String>,
     api_key: Option<Arc<String>>,
     retention_days: i64,
+    webhook_url: Option<Arc<String>>,
+    http_client: reqwest::Client,
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,6 +61,57 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+fn build_webhook_payload(alert_data: &Value) -> Value {
+    let id = alert_data.get("id").and_then(Value::as_i64).unwrap_or(0);
+    let rule_id = alert_data
+        .get("rule_id")
+        .and_then(Value::as_str)
+        .unwrap_or("UNKNOWN");
+    let title = alert_data
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("Critical Alert");
+    let description = alert_data
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    let summary = format!(
+        "[PROJECT AEGIS CRITICAL] #{} {} — {}: {}",
+        id, rule_id, title, description
+    );
+
+    json!({
+        "text": summary,
+        "content": summary,
+        "service": "project-aegis",
+        "alert": alert_data
+    })
+}
+
+fn dispatch_critical_webhook(
+    client: reqwest::Client,
+    url: Arc<String>,
+    alert_data: Value,
+) {
+    let payload = build_webhook_payload(&alert_data);
+    tokio::spawn(async move {
+        match client.post(url.as_str()).json(&payload).send().await {
+            Ok(resp) if resp.status().is_success() => {}
+            Ok(resp) => {
+                eprintln!(
+                    "[WARN] Webhook {} returned HTTP {}",
+                    url,
+                    resp.status()
+                );
+            }
+            Err(err) => {
+                eprintln!("[WARN] Failed to deliver webhook to {}: {}", url, err);
+            }
+        }
+    });
 }
 
 async fn require_bearer_auth(
@@ -137,7 +191,8 @@ async fn health(State(state): State<AppState>) -> Result<Json<Value>, StatusCode
         "alerts_count": alerts_count,
         "open_alerts_count": open_alerts_count,
         "retention_days": state.retention_days,
-        "auth_enabled": state.api_key.is_some()
+        "auth_enabled": state.api_key.is_some(),
+        "webhook_enabled": state.webhook_url.is_some()
     })))
 }
 
@@ -264,6 +319,8 @@ async fn ingest_event(
         Err(_) => Vec::new(),
     };
 
+    let mut critical_webhooks = Vec::new();
+
     let event_id = {
         let conn = state.db.lock().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         let id = db::insert_event(&conn, &event_type, &timestamp, &payload_str)
@@ -287,27 +344,43 @@ async fn ingest_event(
             )
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
+            let alert_json = json!({
+                "id": alert_id,
+                "rule_id": alert.rule_id,
+                "title": alert.title,
+                "severity": severity_str,
+                "timestamp": alert_ts,
+                "description": alert.description,
+                "evidence": evidence_val,
+                "status": "OPEN",
+                "updated_at": Value::Null,
+                "analyst_note": Value::Null
+            });
+
+            if alert.severity == Severity::Critical {
+                critical_webhooks.push(alert_json.clone());
+            }
+
             let _ = state.tx.send(
                 json!({
                     "kind": "alert",
-                    "data": {
-                        "id": alert_id,
-                        "rule_id": alert.rule_id,
-                        "title": alert.title,
-                        "severity": severity_str,
-                        "timestamp": alert_ts,
-                        "description": alert.description,
-                        "evidence": evidence_val,
-                        "status": "OPEN",
-                        "updated_at": Value::Null,
-                        "analyst_note": Value::Null
-                    }
+                    "data": alert_json
                 })
                 .to_string(),
             );
         }
         id
     };
+
+    if let Some(ref webhook_url) = state.webhook_url {
+        for alert_data in critical_webhooks {
+            dispatch_critical_webhook(
+                state.http_client.clone(),
+                Arc::clone(webhook_url),
+                alert_data,
+            );
+        }
+    }
 
     let _ = state.tx.send(
         json!({
@@ -351,7 +424,17 @@ async fn main() {
         .map(|k| k.trim().to_string())
         .filter(|k| !k.is_empty())
         .map(Arc::new);
+    let webhook_url = std::env::var("AEGIS_WEBHOOK_URL")
+        .ok()
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())
+        .map(Arc::new);
     let retention_days = parse_retention_days();
+
+    let http_client = reqwest::Client::builder()
+        .timeout(StdDuration::from_secs(WEBHOOK_TIMEOUT_SECS))
+        .build()
+        .expect("Failed to build outbound webhook HTTP client");
 
     let db = Arc::new(Mutex::new(conn));
 
@@ -365,7 +448,7 @@ async fn main() {
         let prune_db = Arc::clone(&db);
         tokio::spawn(async move {
             let mut ticker = time::interval(StdDuration::from_secs(PRUNE_INTERVAL_SECS));
-            ticker.tick().await; // skip immediate first tick (already pruned on startup)
+            ticker.tick().await;
             loop {
                 ticker.tick().await;
                 if let Some(deleted) = run_retention_prune(&prune_db, retention_days)
@@ -388,6 +471,8 @@ async fn main() {
         tx,
         api_key: api_key.clone(),
         retention_days,
+        webhook_url: webhook_url.clone(),
+        http_client,
     };
 
     let protected_routes = Router::new()
@@ -412,12 +497,30 @@ async fn main() {
         .expect("Failed to bind port 3001");
 
     println!(
-        "=== PROJECT AEGIS Backend API Listening on http://0.0.0.0:3001 (auth={}) ===",
-        if api_key.is_some() {
-            "enabled"
-        } else {
-            "disabled"
-        }
+        "=== PROJECT AEGIS Backend API Listening on http://0.0.0.0:3001 (auth={}, webhook={}) ===",
+        if api_key.is_some() { "enabled" } else { "disabled" },
+        if webhook_url.is_some() { "enabled" } else { "disabled" }
     );
     axum::serve(listener, app).await.unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_slack_discord_and_json_webhook_payload() {
+        let alert = json!({
+            "id": 42,
+            "rule_id": "AEGIS-002",
+            "title": "Suspicious Shell / Reverse-Shell Pattern",
+            "severity": "CRITICAL",
+            "description": "Process 'bash' matched reverse-shell signature"
+        });
+        let payload = build_webhook_payload(&alert);
+        let text = payload["text"].as_str().unwrap();
+        assert!(text.contains("#42 AEGIS-002"));
+        assert_eq!(payload["text"], payload["content"]);
+        assert_eq!(payload["alert"]["severity"], "CRITICAL");
+    }
 }
