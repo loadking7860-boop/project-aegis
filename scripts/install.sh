@@ -88,6 +88,15 @@ if ! command -v nginx >/dev/null 2>&1; then
   apt-get update -qq
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx
 fi
+install -d -m 0750 -o root -g www-data "${CONFIG_DIR}/tls"
+if [[ ! -f "${CONFIG_DIR}/tls/aegis.crt" || ! -f "${CONFIG_DIR}/tls/aegis.key" ]]; then
+  openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+    -keyout "${CONFIG_DIR}/tls/aegis.key" \
+    -out "${CONFIG_DIR}/tls/aegis.crt" \
+    -subj "/CN=$(hostname -I | awk '{print $1}')" >/dev/null 2>&1
+  chown root:www-data "${CONFIG_DIR}/tls/aegis.key"
+  chmod 0640 "${CONFIG_DIR}/tls/aegis.key"
+fi
 install -m 0644 "${REPO_DIR}/deploy/nginx/project-aegis.conf" "${NGINX_AVAILABLE}"
 ln -sf "${NGINX_AVAILABLE}" "${NGINX_ENABLED}"
 rm -f /etc/nginx/sites-enabled/default
