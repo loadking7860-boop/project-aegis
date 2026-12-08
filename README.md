@@ -50,7 +50,7 @@ dashboard (React + TypeScript Live Telemetry & Alerts UI)
    ```bash
    cd aegis-ebpf
    cargo build --release
-   sudo AEGIS_BACKEND_URL=[http://127.0.0.1:3001/api/ingest](http://127.0.0.1:3001/api/ingest) ./target/release/aegis-ebpf
+   sudo AEGIS_BACKEND_URL=http://127.0.0.1:3001/api/ingest ./target/release/aegis-ebpf
    ```
 3. **Start the async `/proc` & socket agent (optional alongside eBPF):**
    ```bash
@@ -67,5 +67,5 @@ With `backend` and `aegis-ebpf` running, execute a short-lived binary from `/tmp
 
 ```bash
 cp /usr/bin/echo /tmp/aegis-kernel-test && /tmp/aegis-kernel-test "hello from kernel" && rm -f /tmp/aegis-kernel-test
-curl -s [http://127.0.0.1:3001/api/alerts](http://127.0.0.1:3001/api/alerts)
+curl -s http://127.0.0.1:3001/api/alerts
 ```
