@@ -129,4 +129,63 @@ mod tests {
         assert_eq!(alerts[0].rule_id, "AEGIS-003");
         assert_eq!(alerts[0].evidence.len(), 3);
     }
+
+    #[test]
+    fn detects_service_spawning_shell_with_parent_evidence() {
+        let mut engine = DetectionEngine::new(5, 10);
+        let base = Utc::now();
+
+        let parent_alerts = engine.process_event(SecurityEvent::ProcessStarted {
+            timestamp: base,
+            pid: 8100,
+            ppid: 1,
+            uid: 33,
+            name: "nginx".into(),
+            exe: Some("/usr/sbin/nginx".into()),
+            cmdline: "nginx: worker process".into(),
+        });
+        assert!(parent_alerts.is_empty());
+
+        let child_alerts = engine.process_event(SecurityEvent::ProcessStarted {
+            timestamp: base + Duration::seconds(1),
+            pid: 8101,
+            ppid: 8100,
+            uid: 33,
+            name: "sh".into(),
+            exe: Some("/usr/bin/dash".into()),
+            cmdline: "sh -c id; uname -a".into(),
+        });
+        assert_eq!(child_alerts.len(), 1);
+        assert_eq!(child_alerts[0].rule_id, "AEGIS-004");
+        assert_eq!(child_alerts[0].severity, Severity::Critical);
+        assert_eq!(child_alerts[0].evidence.len(), 2);
+        assert!(child_alerts[0].description.contains("nginx"));
+    }
+
+    #[test]
+    fn ignores_normal_service_worker_children() {
+        let mut engine = DetectionEngine::new(5, 10);
+        let base = Utc::now();
+
+        engine.process_event(SecurityEvent::ProcessStarted {
+            timestamp: base,
+            pid: 8200,
+            ppid: 1,
+            uid: 0,
+            name: "nginx".into(),
+            exe: Some("/usr/sbin/nginx".into()),
+            cmdline: "nginx: master process /usr/sbin/nginx".into(),
+        });
+
+        let worker_alerts = engine.process_event(SecurityEvent::ProcessStarted {
+            timestamp: base + Duration::seconds(1),
+            pid: 8201,
+            ppid: 8200,
+            uid: 33,
+            name: "nginx".into(),
+            exe: Some("/usr/sbin/nginx".into()),
+            cmdline: "nginx: worker process".into(),
+        });
+        assert!(worker_alerts.is_empty());
+    }
 }
