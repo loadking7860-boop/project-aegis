@@ -71,7 +71,46 @@ async fn ingest_event(
         let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("unknown");
         let pid = payload.get("pid").and_then(|v| v.as_u64()).unwrap_or(0);
 
-        if ["/tmp/", "/dev/shm/", "/var/tmp/"].iter().any(|p| cmdline.contains(p)) {
+        let exe = payload.get("exe").and_then(|v| v.as_str()).unwrap_or("");
+        let temp_dirs = ["/tmp/", "/dev/shm/", "/var/tmp/"];
+
+        // Strip trailing " (/path/to/exe)" annotation added by aegis-ebpf before tokenizing argv
+        let raw_args = if !exe.is_empty() {
+            cmdline
+                .strip_suffix(&format!(" ({})", exe))
+                .unwrap_or(cmdline)
+        } else {
+            cmdline
+        };
+        let mut tokens = raw_args.split_whitespace();
+        let argv0 = tokens.next().unwrap_or("");
+        let bin_name = std::path::Path::new(if !exe.is_empty() { exe } else { argv0 })
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+
+        let is_interpreter = matches!(
+            bin_name,
+            "sh" | "bash" | "dash" | "zsh" | "python" | "python3" | "perl" | "ruby" | "php" | "node"
+        );
+
+        let mut script_in_temp = false;
+        if is_interpreter {
+            for arg in tokens {
+                if arg == "-c" || arg == "-e" {
+                    break;
+                }
+                if !arg.starts_with('-') && temp_dirs.iter().any(|p| arg.starts_with(p)) {
+                    script_in_temp = true;
+                    break;
+                }
+            }
+        }
+
+        let ran_from_temp =
+            temp_dirs.iter().any(|p| exe.starts_with(p) || argv0.starts_with(p)) || script_in_temp;
+
+        if ran_from_temp {
             triggered_alerts.push((
                 "AEGIS-001",
                 "Execution from Temporary Directory",
