@@ -1,94 +1,74 @@
 use std::error::Error;
 use std::fs;
+use std::net::Ipv4Addr;
 
-struct ProcessInfo {
-    pid: u32,
-    ppid: u32,
+struct TcpConnection {
+    local_addr: String,
+    remote_addr: String,
+    state: &'static str,
     uid: u32,
-    name: String,
-    cmdline: String,
 }
 
-fn read_cmdline(pid: u32) -> String {
-    let path = format!("/proc/{}/cmdline", pid);
-    match fs::read(path) {
-        Ok(bytes) => {
-            let text = String::from_utf8_lossy(&bytes);
-            text.replace('\0', " ").trim().to_string()
-        }
-        Err(_) => String::new(),
-    }
+fn decode_hex_addr(hex_str: &str) -> Option<String> {
+    let (ip_hex, port_hex) = hex_str.split_once(':')?;
+    let ip_num = u32::from_str_radix(ip_hex, 16).ok()?;
+    let port = u16::from_str_radix(port_hex, 16).ok()?;
+
+    // /proc/net/tcp stores IPv4 in little-endian byte order on x86_64
+    let ip = Ipv4Addr::from(ip_num.swap_bytes());
+    Some(format!("{}:{}", ip, port))
 }
 
-fn read_process_info(pid: u32) -> Option<ProcessInfo> {
-    let status_path = format!("/proc/{}/status", pid);
-    let content = fs::read_to_string(status_path).ok()?;
-
-    let mut name = String::new();
-    let mut ppid = 0;
-    let mut uid = 0;
-
-    for line in content.lines() {
-        if let Some(val) = line.strip_prefix("Name:") {
-            name = val.trim().to_string();
-        } else if let Some(val) = line.strip_prefix("PPid:") {
-            ppid = val.trim().parse().unwrap_or(0);
-        } else if let Some(val) = line.strip_prefix("Uid:") {
-            // Format is: Real Effective Saved Filesystem (we take Real UID)
-            uid = val
-                .split_whitespace()
-                .next()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
-        }
+fn decode_tcp_state(state_hex: &str) -> &'static str {
+    match state_hex {
+        "01" => "ESTABLISHED",
+        "02" => "SYN_SENT",
+        "03" => "SYN_RECV",
+        "04" => "FIN_WAIT1",
+        "05" => "FIN_WAIT2",
+        "06" => "TIME_WAIT",
+        "07" => "CLOSE",
+        "08" => "CLOSE_WAIT",
+        "09" => "LAST_ACK",
+        "0A" => "LISTEN",
+        "0B" => "CLOSING",
+        _ => "UNKNOWN",
     }
-
-    let cmdline = read_cmdline(pid);
-
-    Some(ProcessInfo {
-        pid,
-        ppid,
-        uid,
-        name,
-        cmdline,
-    })
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut processes = Vec::new();
+    let content = fs::read_to_string("/proc/net/tcp")?;
+    let mut connections = Vec::new();
 
-    for entry in fs::read_dir("/proc")? {
-        let entry = entry?;
-        if let Some(name_str) = entry.file_name().to_str() {
-            if let Ok(pid) = name_str.parse::<u32>() {
-                if let Some(proc_info) = read_process_info(pid) {
-                    processes.push(proc_info);
-                }
-            }
+    // Skip the first header line
+    for line in content.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 8 {
+            continue;
+        }
+
+        if let (Some(local_addr), Some(remote_addr)) =
+            (decode_hex_addr(cols[1]), decode_hex_addr(cols[2]))
+        {
+            let state = decode_tcp_state(cols[3]);
+            let uid = cols[7].parse::<u32>().unwrap_or(0);
+            connections.push(TcpConnection {
+                local_addr,
+                remote_addr,
+                state,
+                uid,
+            });
         }
     }
 
-    processes.sort_by_key(|p| p.pid);
+    println!("=== AEGIS Active TCPv4 Sockets (Total: {}) ===", connections.len());
+    println!("{:<22} {:<22} {:<13} {}", "LOCAL ADDRESS", "REMOTE ADDRESS", "STATE", "UID");
+    println!("{:-<66}", "");
 
-    // Filter to user-space processes (those with a non-empty cmdline)
-    let userspace: Vec<&ProcessInfo> = processes
-        .iter()
-        .filter(|p| !p.cmdline.is_empty())
-        .collect();
-
-    println!(
-        "=== AEGIS User-Space Processes (Showing {} of {} total) ===",
-        userspace.len(),
-        processes.len()
-    );
-    println!("{:<7} {:<7} {:<6} {:<16} {}", "PID", "PPID", "UID", "NAME", "CMDLINE");
-    println!("{:-<80}", "");
-
-    for p in userspace.iter().take(20) {
-        let cmd_preview: String = p.cmdline.chars().take(42).collect();
+    for c in &connections {
         println!(
-            "{:<7} {:<7} {:<6} {:<16} {}",
-            p.pid, p.ppid, p.uid, p.name, cmd_preview
+            "{:<22} {:<22} {:<13} {}",
+            c.local_addr, c.remote_addr, c.state, c.uid
         );
     }
 
