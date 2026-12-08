@@ -63,11 +63,11 @@ run-dashboard:
 
 up: build-backend build-ebpf build-agent
 	@sudo -v
-	@curl -sf $(HEALTH_URL) > /dev/null || (cd backend && ./target/release/backend > /tmp/aegis-backend.log 2>&1 &)
+	@curl -sf $(HEALTH_URL) > /dev/null || (cd backend && nohup ./target/release/backend > /tmp/aegis-backend.log 2>&1 < /dev/null &)
 	@until curl -sf $(HEALTH_URL) > /dev/null; do sleep 1; done
-	@pgrep -f "[t]arget/release/agent" > /dev/null || (cd agent && AEGIS_API_URL=$(BACKEND_URL) ./target/release/agent > /tmp/aegis-agent.log 2>&1 &)
-	@pgrep -f "[t]arget/release/aegis-ebpf" > /dev/null || (cd aegis-ebpf && sudo RUST_LOG=info AEGIS_BACKEND_URL=$(BACKEND_URL) ./target/release/aegis-ebpf > /tmp/aegis-ebpf.log 2>&1 &)
-	@pgrep -f "[v]ite" > /dev/null || (cd dashboard && npm run dev -- --host > /tmp/aegis-dashboard.log 2>&1 &)
+	@pgrep -x agent > /dev/null || (cd agent && nohup env AEGIS_API_URL=$(BACKEND_URL) ./target/release/agent > /tmp/aegis-agent.log 2>&1 < /dev/null &)
+	@pgrep -x aegis-ebpf > /dev/null || (cd aegis-ebpf && sudo -b env RUST_LOG=info AEGIS_BACKEND_URL=$(BACKEND_URL) ./target/release/aegis-ebpf > /tmp/aegis-ebpf.log 2>&1)
+	@pgrep -f "[v]ite" > /dev/null || (cd dashboard && nohup npm run dev -- --host > /tmp/aegis-dashboard.log 2>&1 < /dev/null &)
 	@echo "All PROJECT AEGIS services started. Run 'make status' or 'make logs' to inspect."
 
 down:
