@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import "./App.css";
 
+type AlertStatus = "OPEN" | "ACKNOWLEDGED" | "RESOLVED" | "FALSE_POSITIVE";
+type FilterStatus = "ALL" | AlertStatus;
+
 interface StoredEvent {
   id: number;
   event_type: string;
@@ -16,9 +19,23 @@ interface StoredAlert {
   timestamp: string;
   description: string;
   evidence: unknown;
+  status: AlertStatus;
+  updated_at?: string | null;
+  analyst_note?: string | null;
 }
 
 const API_BASE = `http://${window.location.hostname}:3001`;
+const FILTER_TABS: FilterStatus[] = [
+  "ALL",
+  "OPEN",
+  "ACKNOWLEDGED",
+  "RESOLVED",
+  "FALSE_POSITIVE",
+];
+
+function formatStatusLabel(status: string): string {
+  return status.replace("_", " ");
+}
 
 function formatTime(iso: string) {
   const d = new Date(iso);
@@ -46,6 +63,9 @@ export default function App() {
   const [events, setEvents] = useState<StoredEvent[]>([]);
   const [alerts, setAlerts] = useState<StoredAlert[]>([]);
   const [selectedAlert, setSelectedAlert] = useState<StoredAlert | null>(null);
+  const [statusFilter, setStatusFilter] = useState<FilterStatus>("ALL");
+  const [noteDraft, setNoteDraft] = useState("");
+  const [savingId, setSavingId] = useState<number | null>(null);
   const [connected, setConnected] = useState(false);
 
   useEffect(() => {
@@ -56,7 +76,10 @@ export default function App() {
       .then(([evData, alData]) => {
         setEvents(evData);
         setAlerts(alData);
-        if (alData.length > 0) setSelectedAlert(alData[0]);
+        if (alData.length > 0) {
+          setSelectedAlert(alData[0]);
+          setNoteDraft(alData[0].analyst_note ?? "");
+        }
       })
       .catch((err) => console.error("Initial fetch failed:", err));
 
@@ -70,8 +93,30 @@ export default function App() {
         if (parsed.kind === "event") {
           setEvents((prev) => [parsed.data, ...prev].slice(0, 100));
         } else if (parsed.kind === "alert") {
-          setAlerts((prev) => [parsed.data, ...prev].slice(0, 100));
-          setSelectedAlert((cur) => cur ?? parsed.data);
+          const incoming: StoredAlert = {
+            status: "OPEN",
+            ...parsed.data,
+          };
+          setAlerts((prev) => [incoming, ...prev].slice(0, 100));
+          setSelectedAlert((cur) => {
+            if (!cur) {
+              setNoteDraft(incoming.analyst_note ?? "");
+              return incoming;
+            }
+            return cur;
+          });
+        } else if (parsed.kind === "alert_updated") {
+          const updated: StoredAlert = parsed.data;
+          setAlerts((prev) =>
+            prev.map((a) => (a.id === updated.id ? updated : a))
+          );
+          setSelectedAlert((cur) => {
+            if (cur?.id === updated.id) {
+              setNoteDraft(updated.analyst_note ?? "");
+              return updated;
+            }
+            return cur;
+          });
         }
       } catch (e) {
         console.error("Failed to parse SSE message:", e);
@@ -81,7 +126,58 @@ export default function App() {
     return () => stream.close();
   }, []);
 
-  const criticalCount = alerts.filter((a) => a.severity === "CRITICAL").length;
+  function selectAlert(alert: StoredAlert) {
+    setSelectedAlert(alert);
+    setNoteDraft(alert.analyst_note ?? "");
+  }
+
+  async function updateAlertTriage(
+    alertId: number,
+    nextStatus: AlertStatus,
+    analystNote?: string
+  ) {
+    setSavingId(alertId);
+    try {
+      const res = await fetch(`${API_BASE}/api/alerts/${alertId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status: nextStatus,
+          ...(analystNote !== undefined ? { analyst_note: analystNote } : {}),
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const updated: StoredAlert = await res.json();
+      setAlerts((prev) =>
+        prev.map((a) => (a.id === updated.id ? updated : a))
+      );
+      if (selectedAlert?.id === updated.id) {
+        setSelectedAlert(updated);
+        setNoteDraft(updated.analyst_note ?? "");
+      }
+    } catch (err) {
+      console.error("Failed to update alert status:", err);
+    } finally {
+      setSavingId(null);
+    }
+  }
+
+  const openAlerts = alerts.filter((a) => (a.status || "OPEN") === "OPEN");
+  const openCriticalCount = openAlerts.filter(
+    (a) => a.severity === "CRITICAL"
+  ).length;
+
+  const filteredAlerts =
+    statusFilter === "ALL"
+      ? alerts
+      : alerts.filter((a) => (a.status || "OPEN") === statusFilter);
+
+  function countForFilter(tab: FilterStatus): number {
+    if (tab === "ALL") return alerts.length;
+    return alerts.filter((a) => (a.status || "OPEN") === tab).length;
+  }
 
   return (
     <div className="layout">
@@ -102,12 +198,12 @@ export default function App() {
           <div className="stat-value">{events.length}</div>
         </div>
         <div className="card">
-          <div className="stat-label">Security Alerts</div>
-          <div className="stat-value danger">{alerts.length}</div>
+          <div className="stat-label">Open Alerts</div>
+          <div className="stat-value danger">{openAlerts.length}</div>
         </div>
         <div className="card">
-          <div className="stat-label">Critical Findings</div>
-          <div className="stat-value danger">{criticalCount}</div>
+          <div className="stat-label">Open Critical Findings</div>
+          <div className="stat-value danger">{openCriticalCount}</div>
         </div>
       </section>
 
@@ -115,28 +211,120 @@ export default function App() {
         <section className="card">
           <div className="panel-header">
             <h2>Threat Alerts</h2>
-            <span className="muted">Click an alert to inspect evidence</span>
+            <span className="muted">Triage queue &amp; evidence</span>
           </div>
+
+          <div className="filter-tabs">
+            {FILTER_TABS.map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                className={`filter-tab ${statusFilter === tab ? "active" : ""}`}
+                onClick={() => setStatusFilter(tab)}
+              >
+                {formatStatusLabel(tab)} ({countForFilter(tab)})
+              </button>
+            ))}
+          </div>
+
           <div className="list">
-            {alerts.length === 0 ? (
-              <p className="muted">No security alerts triggered yet.</p>
+            {filteredAlerts.length === 0 ? (
+              <p className="muted">
+                No {statusFilter === "ALL" ? "" : `${formatStatusLabel(statusFilter).toLowerCase()} `}
+                alerts found.
+              </p>
             ) : (
-              alerts.map((al) => (
-                <button
-                  key={al.id}
-                  className={`alert-item ${al.severity} ${
-                    selectedAlert?.id === al.id ? "selected" : ""
-                  }`}
-                  onClick={() => setSelectedAlert(al)}
-                >
-                  <div className="alert-top">
-                    <span className="mono muted">{al.rule_id}</span>
-                    <span className={`badge ${al.severity}`}>{al.severity}</span>
+              filteredAlerts.map((al) => {
+                const currentStatus: AlertStatus = al.status || "OPEN";
+                const busy = savingId === al.id;
+                return (
+                  <div
+                    key={al.id}
+                    role="button"
+                    tabIndex={0}
+                    className={`alert-item ${al.severity} ${currentStatus} ${
+                      selectedAlert?.id === al.id ? "selected" : ""
+                    }`}
+                    onClick={() => selectAlert(al)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        selectAlert(al);
+                      }
+                    }}
+                  >
+                    <div className="alert-top">
+                      <span className="mono muted">
+                        #{al.id} · {al.rule_id}
+                      </span>
+                      <div className="badge-group">
+                        <span className={`triage-badge ${currentStatus}`}>
+                          {formatStatusLabel(currentStatus)}
+                        </span>
+                        <span className={`badge ${al.severity}`}>
+                          {al.severity}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="alert-title">{al.title}</div>
+                    <div className="alert-desc">{al.description}</div>
+                    {al.analyst_note && (
+                      <div className="alert-note-preview">
+                        Note: {al.analyst_note}
+                      </div>
+                    )}
+                    <div
+                      className="triage-actions"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {currentStatus !== "ACKNOWLEDGED" && (
+                        <button
+                          type="button"
+                          className="triage-btn ack"
+                          disabled={busy}
+                          onClick={() =>
+                            updateAlertTriage(al.id, "ACKNOWLEDGED")
+                          }
+                        >
+                          Acknowledge
+                        </button>
+                      )}
+                      {currentStatus !== "RESOLVED" && (
+                        <button
+                          type="button"
+                          className="triage-btn resolve"
+                          disabled={busy}
+                          onClick={() => updateAlertTriage(al.id, "RESOLVED")}
+                        >
+                          Resolve
+                        </button>
+                      )}
+                      {currentStatus !== "FALSE_POSITIVE" && (
+                        <button
+                          type="button"
+                          className="triage-btn"
+                          disabled={busy}
+                          onClick={() =>
+                            updateAlertTriage(al.id, "FALSE_POSITIVE")
+                          }
+                        >
+                          False Positive
+                        </button>
+                      )}
+                      {currentStatus !== "OPEN" && (
+                        <button
+                          type="button"
+                          className="triage-btn"
+                          disabled={busy}
+                          onClick={() => updateAlertTriage(al.id, "OPEN")}
+                        >
+                          Reopen
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="alert-title">{al.title}</div>
-                  <div className="alert-desc">{al.description}</div>
-                </button>
-              ))
+                );
+              })
             )}
           </div>
         </section>
@@ -164,11 +352,73 @@ export default function App() {
         <section className="evidence-box">
           <div className="panel-header">
             <h2>
-              Investigation Evidence — {selectedAlert.rule_id} ({selectedAlert.title})
+              Investigation Evidence — #{selectedAlert.id} {selectedAlert.rule_id} ({selectedAlert.title})
             </h2>
-            <span className="mono muted">{selectedAlert.timestamp}</span>
+            <span className="mono muted">
+              {selectedAlert.updated_at
+                ? `Updated ${selectedAlert.updated_at}`
+                : selectedAlert.timestamp}
+            </span>
           </div>
-          <pre className="mono">{JSON.stringify(selectedAlert.evidence, null, 2)}</pre>
+
+          <div className="evidence-triage-bar">
+            <div className="triage-actions" style={{ marginTop: 0 }}>
+              {(
+                [
+                  "OPEN",
+                  "ACKNOWLEDGED",
+                  "RESOLVED",
+                  "FALSE_POSITIVE",
+                ] as AlertStatus[]
+              ).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  className="triage-btn"
+                  disabled={
+                    savingId === selectedAlert.id ||
+                    (selectedAlert.status || "OPEN") === st
+                  }
+                  onClick={() =>
+                    updateAlertTriage(selectedAlert.id, st, noteDraft)
+                  }
+                >
+                  Mark {formatStatusLabel(st)}
+                </button>
+              ))}
+            </div>
+
+            <form
+              className="note-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                updateAlertTriage(
+                  selectedAlert.id,
+                  selectedAlert.status || "OPEN",
+                  noteDraft
+                );
+              }}
+            >
+              <input
+                type="text"
+                className="note-input"
+                placeholder="Add analyst triage note..."
+                value={noteDraft}
+                onChange={(e) => setNoteDraft(e.target.value)}
+              />
+              <button
+                type="submit"
+                className="triage-btn ack"
+                disabled={savingId === selectedAlert.id}
+              >
+                Save Note
+              </button>
+            </form>
+          </div>
+
+          <pre className="mono">
+            {JSON.stringify(selectedAlert.evidence, null, 2)}
+          </pre>
         </section>
       )}
     </div>

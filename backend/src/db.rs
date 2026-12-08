@@ -2,7 +2,7 @@ use rusqlite::{Connection, Result, params};
 use serde::Serialize;
 use serde_json::Value;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct StoredEvent {
     pub id: i64,
     pub event_type: String,
@@ -10,7 +10,7 @@ pub struct StoredEvent {
     pub payload: Value,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct StoredAlert {
     pub id: i64,
     pub rule_id: String,
@@ -19,6 +19,9 @@ pub struct StoredAlert {
     pub timestamp: String,
     pub description: String,
     pub evidence: Value,
+    pub status: String,
+    pub updated_at: Option<String>,
+    pub analyst_note: Option<String>,
 }
 
 pub fn init_db(path: &str) -> Result<Connection> {
@@ -41,9 +44,36 @@ pub fn init_db(path: &str) -> Result<Connection> {
              severity TEXT NOT NULL,
              timestamp TEXT NOT NULL,
              description TEXT NOT NULL,
-             evidence TEXT NOT NULL
+             evidence TEXT NOT NULL,
+             status TEXT NOT NULL DEFAULT 'OPEN',
+             updated_at TEXT,
+             analyst_note TEXT
          );",
     )?;
+
+    // Idempotent migration for pre-existing aegis.db databases
+    let mut existing_cols = Vec::new();
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(alerts)")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for col in rows {
+            existing_cols.push(col?);
+        }
+    }
+
+    if !existing_cols.iter().any(|c| c == "status") {
+        conn.execute(
+            "ALTER TABLE alerts ADD COLUMN status TEXT NOT NULL DEFAULT 'OPEN'",
+            [],
+        )?;
+    }
+    if !existing_cols.iter().any(|c| c == "updated_at") {
+        conn.execute("ALTER TABLE alerts ADD COLUMN updated_at TEXT", [])?;
+    }
+    if !existing_cols.iter().any(|c| c == "analyst_note") {
+        conn.execute("ALTER TABLE alerts ADD COLUMN analyst_note TEXT", [])?;
+    }
+
     Ok(conn)
 }
 
@@ -70,8 +100,8 @@ pub fn insert_alert(
     evidence: &str,
 ) -> Result<i64> {
     conn.execute(
-        "INSERT INTO alerts (rule_id, title, severity, timestamp, description, evidence)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO alerts (rule_id, title, severity, timestamp, description, evidence, status)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'OPEN')",
         params![rule_id, title, severity, timestamp, description, evidence],
     )?;
     Ok(conn.last_insert_rowid())
@@ -98,33 +128,88 @@ pub fn list_events(conn: &Connection, limit: i64) -> Result<Vec<StoredEvent>> {
     Ok(out)
 }
 
-pub fn list_alerts(conn: &Connection, limit: i64) -> Result<Vec<StoredAlert>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, rule_id, title, severity, timestamp, description, evidence
-         FROM alerts ORDER BY id DESC LIMIT ?1",
-    )?;
-    let rows = stmt.query_map(params![limit], |row| {
-        let raw_evidence: String = row.get(6)?;
-        Ok(StoredAlert {
-            id: row.get(0)?,
-            rule_id: row.get(1)?,
-            title: row.get(2)?,
-            severity: row.get(3)?,
-            timestamp: row.get(4)?,
-            description: row.get(5)?,
-            evidence: serde_json::from_str(&raw_evidence).unwrap_or(Value::Null),
-        })
-    })?;
+fn map_alert_row(row: &rusqlite::Row<'_>) -> Result<StoredAlert> {
+    let raw_evidence: String = row.get(6)?;
+    Ok(StoredAlert {
+        id: row.get(0)?,
+        rule_id: row.get(1)?,
+        title: row.get(2)?,
+        severity: row.get(3)?,
+        timestamp: row.get(4)?,
+        description: row.get(5)?,
+        evidence: serde_json::from_str(&raw_evidence).unwrap_or(Value::Null),
+        status: row.get(7)?,
+        updated_at: row.get(8)?,
+        analyst_note: row.get(9)?,
+    })
+}
 
+pub fn list_alerts(
+    conn: &Connection,
+    status_filter: Option<&str>,
+    limit: i64,
+) -> Result<Vec<StoredAlert>> {
     let mut out = Vec::new();
-    for row in rows {
-        out.push(row?);
+    match status_filter {
+        Some(status) => {
+            let mut stmt = conn.prepare(
+                "SELECT id, rule_id, title, severity, timestamp, description, evidence, status, updated_at, analyst_note
+                 FROM alerts WHERE status = ?1 ORDER BY id DESC LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![status, limit], map_alert_row)?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        None => {
+            let mut stmt = conn.prepare(
+                "SELECT id, rule_id, title, severity, timestamp, description, evidence, status, updated_at, analyst_note
+                 FROM alerts ORDER BY id DESC LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![limit], map_alert_row)?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
     }
     Ok(out)
 }
 
-pub fn get_counts(conn: &Connection) -> Result<(i64, i64)> {
+pub fn update_alert_triage(
+    conn: &Connection,
+    id: i64,
+    status: &str,
+    analyst_note: Option<&str>,
+    updated_at: &str,
+) -> Result<Option<StoredAlert>> {
+    let changed = conn.execute(
+        "UPDATE alerts
+         SET status = ?1,
+             updated_at = ?2,
+             analyst_note = COALESCE(?3, analyst_note)
+         WHERE id = ?4",
+        params![status, updated_at, analyst_note, id],
+    )?;
+
+    if changed == 0 {
+        return Ok(None);
+    }
+
+    let mut stmt = conn.prepare(
+        "SELECT id, rule_id, title, severity, timestamp, description, evidence, status, updated_at, analyst_note
+         FROM alerts WHERE id = ?1",
+    )?;
+    let alert = stmt.query_row(params![id], map_alert_row)?;
+    Ok(Some(alert))
+}
+
+pub fn get_counts(conn: &Connection) -> Result<(i64, i64, i64)> {
     let events: i64 = conn.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))?;
     let alerts: i64 = conn.query_row("SELECT COUNT(*) FROM alerts", [], |r| r.get(0))?;
-    Ok((events, alerts))
+    let open_alerts: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM alerts WHERE status = 'OPEN'",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok((events, alerts, open_alerts))
 }

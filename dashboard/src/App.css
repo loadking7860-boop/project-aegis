@@ -60,7 +60,7 @@
 
 .grid {
   display: grid;
-  grid-template-columns: 1fr 1.25fr;
+  grid-template-columns: 1.05fr 1.2fr;
   gap: 20px;
   align-items: start;
 }
@@ -69,11 +69,41 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
   margin-bottom: 14px;
 }
 
 .panel-header h2 { font-size: 1rem; font-weight: 600; color: #f3f4f6; }
 .muted { font-size: 0.8rem; color: #9ca3af; }
+
+.filter-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.filter-tab {
+  background: #0f172a;
+  color: #9ca3af;
+  border: 1px solid #1e293b;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.filter-tab:hover {
+  border-color: #334155;
+  color: #f3f4f6;
+}
+
+.filter-tab.active {
+  background: #1e293b;
+  border-color: #38bdf8;
+  color: #38bdf8;
+}
 
 .list { display: flex; flex-direction: column; gap: 10px; max-height: 540px; overflow-y: auto; }
 
@@ -92,10 +122,13 @@
 .alert-item.CRITICAL { border-left-color: #ef4444; }
 .alert-item.HIGH { border-left-color: #f97316; }
 .alert-item.selected { border-color: #38bdf8; background: #132038; }
+.alert-item.RESOLVED, .alert-item.FALSE_POSITIVE { opacity: 0.7; }
 
 .alert-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.badge-group { display: inline-flex; align-items: center; gap: 6px; }
+
 .badge {
-  font-size: 0.7rem;
+  font-size: 0.68rem;
   font-weight: 700;
   padding: 2px 8px;
   border-radius: 999px;
@@ -104,8 +137,59 @@
 .badge.CRITICAL { background: #7f1d1d; color: #fecaca; }
 .badge.HIGH { background: #7c2d12; color: #fed7aa; }
 
+.triage-badge {
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  letter-spacing: 0.03em;
+}
+.triage-badge.OPEN { background: #450a0a; color: #fca5a5; border: 1px solid #991b1b; }
+.triage-badge.ACKNOWLEDGED { background: #422006; color: #fde047; border: 1px solid #854d0e; }
+.triage-badge.RESOLVED { background: #052e16; color: #86efac; border: 1px solid #166534; }
+.triage-badge.FALSE_POSITIVE { background: #1f2937; color: #9ca3af; border: 1px solid #374151; }
+
 .alert-title { font-size: 0.9rem; font-weight: 600; margin-top: 6px; }
 .alert-desc { font-size: 0.8rem; color: #9ca3af; margin-top: 4px; word-break: break-word; }
+.alert-note-preview { font-size: 0.76rem; color: #38bdf8; margin-top: 6px; }
+
+.triage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.triage-btn {
+  background: #1e293b;
+  color: #e2e8f0;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 4px 9px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.triage-btn:hover:not(:disabled) {
+  background: #334155;
+  border-color: #475569;
+}
+
+.triage-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.triage-btn.resolve {
+  border-color: #166534;
+  color: #86efac;
+}
+
+.triage-btn.ack {
+  border-color: #854d0e;
+  color: #fde047;
+}
 
 .event-row {
   display: grid;
@@ -129,6 +213,41 @@
   border: 1px solid #1e293b;
   border-radius: 10px;
   padding: 16px;
+}
+
+.evidence-triage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  background: #111827;
+  border: 1px solid #1f2937;
+  border-radius: 8px;
+}
+
+.note-form {
+  display: flex;
+  flex: 1;
+  min-width: 240px;
+  gap: 8px;
+}
+
+.note-input {
+  flex: 1;
+  background: #0b0f17;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 6px 10px;
+  color: #f3f4f6;
+  font-size: 0.8rem;
+}
+
+.note-input:focus {
+  outline: none;
+  border-color: #38bdf8;
 }
 
 .evidence-box pre {

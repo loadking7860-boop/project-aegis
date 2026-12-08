@@ -2,14 +2,15 @@ mod db;
 
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Path, Query, State},
     http::StatusCode,
     response::sse::{Event, KeepAlive, Sse},
-    routing::{get, post},
+    routing::{get, patch, post},
 };
 use chrono::Utc;
 use detection_engine::{DetectionEngine, SecurityEvent};
 use rusqlite::Connection;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     convert::Infallible,
@@ -26,16 +27,38 @@ struct AppState {
     tx: broadcast::Sender<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct AlertFilterQuery {
+    status: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TriageRequest {
+    status: String,
+    analyst_note: Option<String>,
+}
+
+fn normalize_triage_status(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_uppercase().as_str() {
+        "OPEN" => Some("OPEN"),
+        "ACKNOWLEDGED" => Some("ACKNOWLEDGED"),
+        "RESOLVED" => Some("RESOLVED"),
+        "FALSE_POSITIVE" => Some("FALSE_POSITIVE"),
+        _ => None,
+    }
+}
+
 async fn health(State(state): State<AppState>) -> Result<Json<Value>, StatusCode> {
     let conn = state.db.lock().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let (events_count, alerts_count) =
+    let (events_count, alerts_count, open_alerts_count) =
         db::get_counts(&conn).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     Ok(Json(json!({
         "status": "ok",
         "service": "project-aegis-backend",
         "events_count": events_count,
-        "alerts_count": alerts_count
+        "alerts_count": alerts_count,
+        "open_alerts_count": open_alerts_count
     })))
 }
 
@@ -45,10 +68,94 @@ async fn get_events(State(state): State<AppState>) -> Result<Json<Value>, Status
     Ok(Json(json!(events)))
 }
 
-async fn get_alerts(State(state): State<AppState>) -> Result<Json<Value>, StatusCode> {
-    let conn = state.db.lock().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let alerts = db::list_alerts(&conn, 100).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+async fn get_alerts(
+    State(state): State<AppState>,
+    Query(query): Query<AlertFilterQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let status_filter = match query.status.as_deref() {
+        None => None,
+        Some(s) if s.eq_ignore_ascii_case("ALL") || s.trim().is_empty() => None,
+        Some(s) => match normalize_triage_status(s) {
+            Some(valid) => Some(valid),
+            None => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": "Invalid status filter. Expected OPEN, ACKNOWLEDGED, RESOLVED, FALSE_POSITIVE, or ALL."
+                    })),
+                ));
+            }
+        },
+    };
+
+    let conn = state.db.lock().map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Database lock failed" })),
+        )
+    })?;
+    let alerts = db::list_alerts(&conn, status_filter, 100).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Failed to query alerts" })),
+        )
+    })?;
     Ok(Json(json!(alerts)))
+}
+
+async fn triage_alert(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(req): Json<TriageRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(normalized_status) = normalize_triage_status(&req.status) else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "Invalid status. Expected OPEN, ACKNOWLEDGED, RESOLVED, or FALSE_POSITIVE."
+            })),
+        ));
+    };
+
+    let updated_at = Utc::now().to_rfc3339();
+    let updated_alert = {
+        let conn = state.db.lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "Database lock failed" })),
+            )
+        })?;
+        db::update_alert_triage(
+            &conn,
+            id,
+            normalized_status,
+            req.analyst_note.as_deref(),
+            &updated_at,
+        )
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "Failed to update alert" })),
+            )
+        })?
+    };
+
+    let Some(alert) = updated_alert else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Alert {} not found", id) })),
+        ));
+    };
+
+    let _ = state.tx.send(
+        json!({
+            "kind": "alert_updated",
+            "data": alert
+        })
+        .to_string(),
+    );
+
+    Ok(Json(json!(alert)))
 }
 
 async fn ingest_event(
@@ -111,7 +218,10 @@ async fn ingest_event(
                         "severity": severity_str,
                         "timestamp": alert_ts,
                         "description": alert.description,
-                        "evidence": evidence_val
+                        "evidence": evidence_val,
+                        "status": "OPEN",
+                        "updated_at": Value::Null,
+                        "analyst_note": Value::Null
                     }
                 })
                 .to_string(),
@@ -167,6 +277,7 @@ async fn main() {
         .route("/api/health", get(health))
         .route("/api/events", get(get_events))
         .route("/api/alerts", get(get_alerts))
+        .route("/api/alerts/{id}", patch(triage_alert))
         .route("/api/ingest", post(ingest_event))
         .route("/api/stream", get(stream_events))
         .layer(CorsLayer::permissive())
