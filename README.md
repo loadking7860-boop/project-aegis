@@ -19,7 +19,7 @@ Linux endpoint security observability and runtime threat detection platform buil
 
 ## Quick Start
 
-1. Start the backend (`[http://0.0.0.0:3001](http://0.0.0.0:3001)`):
+1. Start the backend (`http://0.0.0.0:3001`):
    ```bash
    cd backend && cargo run
    ```
