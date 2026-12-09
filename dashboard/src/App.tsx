@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import "./App.css";
 
 type AlertStatus = "OPEN" | "ACKNOWLEDGED" | "RESOLVED" | "FALSE_POSITIVE";
@@ -76,6 +76,12 @@ function summarizeEvent(ev: StoredEvent): string {
 }
 
 export default function App() {
+  const evidenceRef = useRef<HTMLElement | null>(null);
+  const scrollToEvidence = () => {
+    requestAnimationFrame(() => {
+      evidenceRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  };
   const [events, setEvents] = useState<StoredEvent[]>([]);
   const [alerts, setAlerts] = useState<StoredAlert[]>([]);
   const [selectedAlert, setSelectedAlert] = useState<StoredAlert | null>(null);
@@ -242,6 +248,34 @@ export default function App() {
             value={apiKey}
             onChange={(e) => handleApiKeyChange(e.target.value)}
           />
+            {apiKey.trim() ? (
+              <span
+                title="Bearer API key is saved in this browser for alert triage"
+                style={{
+                  fontSize: "0.75rem",
+                  fontWeight: 600,
+                  color: "#34d399",
+                  background: "rgba(16, 185, 129, 0.14)",
+                  border: "1px solid rgba(16, 185, 129, 0.35)",
+                  borderRadius: "999px",
+                  padding: "2px 8px",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                ✓ Key saved
+              </span>
+            ) : (
+              <span
+                title="Enter AEGIS_API_KEY to enable triage actions"
+                style={{
+                  fontSize: "0.75rem",
+                  color: "#94a3b8",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Read-only
+              </span>
+            )}
           <div className="status-pill">
             <span className={`dot ${connected ? "live" : ""}`} />
             {connected ? "LIVE STREAM" : "RECONNECTING"}
@@ -304,7 +338,7 @@ export default function App() {
                     className={`alert-item ${al.severity} ${currentStatus} ${
                       selectedAlert?.id === al.id ? "selected" : ""
                     }`}
-                    onClick={() => selectAlert(al)}
+                    onClick={() => { selectAlert(al); scrollToEvidence(); }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
@@ -408,7 +442,7 @@ export default function App() {
       </main>
 
       {selectedAlert && (
-        <section className="evidence-box">
+        <section ref={evidenceRef} className="evidence-box">
           <div className="panel-header">
             <h2>
               Investigation Evidence — #{selectedAlert.id} {selectedAlert.rule_id} ({selectedAlert.title})
